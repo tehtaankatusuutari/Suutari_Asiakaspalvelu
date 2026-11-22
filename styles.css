@@ -3384,6 +3384,26 @@ img[src*="netlify"],
   word-break: break-all;
 }
 
+.r-pickup {
+  text-align: center;
+  margin: 8px 0 4px;
+  padding: 6px 0;
+  border: 1.5px dashed #000;
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+.r-pickup b {
+  display: block;
+  font-size: 26px;
+  letter-spacing: 6px;
+  margin: 2px 0;
+}
+.r-pickup small {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
 .r-thanks {
   text-align: center;
   margin-top: 10px;

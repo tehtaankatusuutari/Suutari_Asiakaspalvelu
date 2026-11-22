@@ -329,6 +329,18 @@ async function dbUpdateJob(id, fields) {
   }
 }
 
+// For columns added by a later migration: a failure is only logged, so the normal status
+// update is never blocked if the migration has not been run yet.
+async function dbUpdateOptional(id, fields) {
+  if (!supabaseClient) return;
+  try {
+    const { error } = await supabaseClient.from("jobs").update(fields).eq("id", id);
+    if (error) console.warn("Optional job update skipped:", error.message);
+  } catch (err) {
+    console.warn("Optional job update skipped:", err);
+  }
+}
+
 async function syncFromDb() {
   if(!supabaseClient) return false;
   try {
@@ -632,6 +644,15 @@ function openIntake(prefill=null){
   <div class="field"><label>Hinta (€)</label><input id="price" type="number" value="45"><small id="priceHint" style="display:none;color:var(--teal);font-weight:600;"></small></div>
   <div class="field"><label>Toimitus</label><input id="date" type="date" value="${dateValue}" min="${localISO(new Date())}" oninput="document.getElementById('dateHint').style.display='none';renderIntakeDayPicker();"><small id="dateHint" style="color:var(--text-muted);${dateHint?"":"display:none;"}">${dateHint}</small></div>
   <div class="field full"><label>Valitse toimituspäivä</label><div id="intakeDayPicker" class="dp-wrap"></div></div>
+  <div class="field full" style="background:#f5f8f9;border-radius:10px;padding:12px;">
+    <label style="display:flex;gap:10px;align-items:flex-start;font-weight:600;cursor:pointer;">
+      <input type="checkbox" id="trackedChk" style="width:auto;margin-top:3px;flex:none;">
+      <span>🔔 Seuranta ja viestit (erikoistyö / arvokas tuote)
+        <small style="display:block;font-weight:400;color:var(--text-muted);margin-top:3px;">Kuitille tulee QR-koodi ja noutokoodi, asiakas voi seurata tilaa ja saa tilaviestit. Luovutuksessa vaaditaan noutokoodi.</small>
+        <small id="trackedHint" style="display:block;color:var(--teal);font-weight:600;margin-top:3px;"></small>
+      </span>
+    </label>
+  </div>
   <div class="field full"><label>Hylly / sijainti</label><input id="loc" value="A1-01" placeholder="A3-07"></div>
   <div class="field full">
     <label>Kuva</label>
@@ -662,6 +683,7 @@ function openIntake(prefill=null){
   renderIntakeDayPicker();
   renderQuickChips("prod");
   renderQuickChips("work");
+  initTrackingSuggestion();
 }
 
 // Tap-to-pick product and work buttons: the most used earlier values first,
@@ -913,6 +935,14 @@ async function saveJob(addAnother = false){
       note:document.getElementById("note").value,
       customer_note:document.getElementById("customerNote")?.value||""
     };
+    // Tracking is opt-in. The fields are only added for tracked jobs, so normal jobs are saved
+    // exactly as before (also before the database migration has been run).
+    const trackedChk = document.getElementById("trackedChk");
+    if(trackedChk && !trackedChk.dataset.manual) updateTrackingSuggestion();
+    if(trackedChk && trackedChk.checked){
+      j.tracked = true;
+      j.track_token = newTrackToken();
+    }
     jobs.unshift(j);
 
     saveState();
@@ -925,6 +955,9 @@ async function saveJob(addAnother = false){
       document.getElementById("work").value = "";
       document.getElementById("price").value = "45";
       document.getElementById("note").value = "";
+      const trackedReset = document.getElementById("trackedChk");
+      if (trackedReset) { trackedReset.checked = false; delete trackedReset.dataset.manual; }
+      updateTrackingSuggestion();
       const priceHint = document.getElementById("priceHint");
       if (priceHint) priceHint.style.display = "none";
       const photoHint = document.getElementById("photoRecognizeHint");
@@ -1014,10 +1047,14 @@ function updateBulkBar() {
 // just batched.
 function bulkSetStatus(status) {
   if (selectedJobIds.size === 0) return;
+  const skippedTracked = [];
   selectedJobIds.forEach(id => {
     const j = jobs.find(x => x.id === id);
     if (!j) return;
+    // Special (tracked) jobs are only handed over one by one, with the pickup code
+    if (status === "done" && isTracked(j) && j.status !== "done") { skippedTracked.push(j.id); return; }
     j.status = status;
+    if (status === "done") { j.handover_check = "bulk"; dbUpdateOptional(id, { handover_check: "bulk" }); }
     if (status === "done" && !j.delivered_at) {
       j.delivered_at = new Date().toISOString();
       dbUpdateJob(id, { status, delivered_at: j.delivered_at });
@@ -1030,6 +1067,9 @@ function bulkSetStatus(status) {
   updateBulkBar();
   renderHome();
   renderJobs();
+  if (skippedTracked.length) {
+    alert(`Erikoistöitä (seuranta käytössä) ei luovuteta kerralla: ${skippedTracked.join(", ")}.\nLuovuta ne yksitellen noutokoodilla.`);
+  }
 }
 
 function setJobFilter(filter, btn) {
@@ -1489,12 +1529,140 @@ async function uploadDetailBeforeImage(e, id) {
   }
 }
 
-// Customers scan this on their own phones, so it must be the public site address,
+// ---- Secure order tracking (opt-in per job) -------------------------------------------
+// Customers scan the QR on their own phones, so it must be the public website address,
 // never the app's local address (https://localhost inside the Android app).
-const PUBLIC_APP_URL = "https://tehtaankatusuutari.github.io/Suutari_Asiakaspalvelu/";
-function trackingUrl(id){
-  return `${PUBLIC_APP_URL}track.html?code=${encodeURIComponent(id)}`;
+// Only "special" jobs are tracked: they get a random secret code (60 bits, generated on this
+// device). Normal quick jobs have no QR and cannot be looked up on the web at all.
+const PUBLIC_TRACK_URL = "https://tehtaankatusuutari.fi/seuranta";
+const TRACKING_PRICE_LIMIT = 150;  // EUR: jobs at or above this suggest tracking
+const TRACKING_DAYS_LIMIT = 7;     // days: jobs promised later than this suggest tracking
+const TRACK_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 symbols, no 0/O/1/I
+
+function newTrackToken(){
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => TRACK_ALPHABET[b % 32]).join(""); // 256 % 32 === 0, so no bias
 }
+function prettyToken(t){ return String(t || "").replace(/(.{4})(?=.)/g, "$1-"); }
+// Last 4 characters of the secret code, printed on the receipt: asked for at handover
+function pickupCode(j){ return String((j && j.track_token) || "").slice(-4); }
+function isTracked(j){ return !!(j && j.tracked && j.track_token); }
+// Empty string for jobs without tracking, so a normal job can never produce a link
+function trackingUrl(j){
+  return isTracked(j) ? `${PUBLIC_TRACK_URL}?k=${j.track_token}` : "";
+}
+// Generated on the device: the secret code must never be sent to a third-party QR service
+function qrDataUrl(text, cell = 4){
+  const q = qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  return q.createDataURL(cell, cell * 2); // 2-module quiet zone so printed codes scan reliably
+}
+
+function trackingReasons(){
+  const price = +document.getElementById("price")?.value || 0;
+  const iso = document.getElementById("date")?.value || "";
+  const source = document.getElementById("source")?.value || "store";
+  const reasons = [];
+  if(price >= TRACKING_PRICE_LIMIT) reasons.push(`hinta ${price} € (raja ${TRACKING_PRICE_LIMIT} €)`);
+  if(iso){
+    const days = Math.round((new Date(iso + "T00:00:00") - new Date(localISO(new Date()) + "T00:00:00")) / 86400000);
+    if(days > TRACKING_DAYS_LIMIT) reasons.push(`toimitus yli ${TRACKING_DAYS_LIMIT} päivän päässä`);
+  }
+  if(source === "order") reasons.push("tilaustyö");
+  if(source === "whatsapp") reasons.push("WhatsApp-tilaus");
+  return reasons;
+}
+
+// Pre-ticks the tracking box when the job looks special, until staff touches the box themselves
+function updateTrackingSuggestion(){
+  const chk = document.getElementById("trackedChk");
+  const hint = document.getElementById("trackedHint");
+  if(!chk) return;
+  const reasons = trackingReasons();
+  if(!chk.dataset.manual) chk.checked = reasons.length > 0;
+  if(hint) hint.textContent = reasons.length
+    ? `Suositus: ${reasons.join(", ")}.`
+    : "Normaali nopea työ: seurantaa ei tarvita.";
+}
+function initTrackingSuggestion(){
+  document.getElementById("price")?.addEventListener("input", updateTrackingSuggestion);
+  document.getElementById("date")?.addEventListener("input", updateTrackingSuggestion);
+  document.getElementById("source")?.addEventListener("change", updateTrackingSuggestion);
+  document.getElementById("trackedChk")?.addEventListener("change", e => { e.target.dataset.manual = "1"; });
+  updateTrackingSuggestion();
+}
+
+function enableTracking(id){
+  const j = jobs.find(x => x.id === id);
+  if(!j || isTracked(j)) return;
+  if(!confirm("Otetaanko seuranta käyttöön tälle työlle?\n\nTulosta sen jälkeen uusi kuitti: siinä on QR-koodi ja noutokoodi.")) return;
+  j.tracked = true;
+  j.track_token = newTrackToken();
+  saveState();
+  dbUpdateJob(id, { tracked: true, track_token: j.track_token });
+  openJob(id);
+}
+
+// Handover check: nobody gets an item on a card number alone (cards are easy to copy).
+let pendingHandover = null;
+
+function requestHandover(j, onConfirm){
+  pendingHandover = { id: j.id, onConfirm };
+  const last4 = String(j.phone || "").replace(/\D/g, "").slice(-4);
+  const btn = (extra, action, label) => `<button class="wide-btn" style="${extra}" onclick="${action}">${label}</button>`;
+  let body;
+  if(isTracked(j)){
+    body = `<h2>🔐 Luovutus · ${escapeHtml(j.id)}</h2>
+<p style="font-size:13px;line-height:1.5">Erikoistyö. Pyydä asiakkaalta kuitti ja kirjoita siihen painettu <b>noutokoodi</b> (4 merkkiä).</p>
+<input id="handoverCode" maxlength="4" autocomplete="off" autocapitalize="characters" style="width:100%;box-sizing:border-box;padding:14px;font-size:24px;letter-spacing:8px;text-align:center;text-transform:uppercase;border:1px solid var(--border);border-radius:10px;margin:8px 0">
+<small id="handoverErr" style="display:none;color:#ef4444;font-weight:600">Koodi ei täsmää. Tarkista kuitti.</small>
+<div style="display:grid;gap:8px;margin-top:12px">
+  ${btn("background:var(--primary);color:white;font-weight:600", "submitHandoverCode()", "Vahvista koodi ja luovuta")}
+  ${btn("", "submitHandoverId()", "Ei kuittia: tarkistin kuvallisen henkilöllisyystodistuksen")}
+  ${btn("", "cancelHandover()", "Peruuta")}
+</div>`;
+  } else {
+    const ask = last4
+      ? `<p style="font-size:13px;line-height:1.5">Kysy asiakkaalta puhelinnumeron <b>4 viimeistä numeroa</b>. Oikea vastaus: <b style="font-size:18px;letter-spacing:3px">••••${escapeHtml(last4)}</b></p>`
+      : `<p style="font-size:13px;line-height:1.5">Tälle työlle ei ole tallennettu puhelinnumeroa. Tarkista kortti ja tuote.</p>`;
+    body = `<h2>🔐 Luovutus · ${escapeHtml(j.id)}</h2>${ask}
+<div style="display:grid;gap:8px;margin-top:12px">
+  ${last4 ? btn("background:var(--primary);color:white;font-weight:600", "finishHandover('phone')", "Vastaus täsmää: luovuta") : ""}
+  ${btn("", "submitHandoverId()", "Tarkistin kuvallisen henkilöllisyystodistuksen")}
+  ${last4 ? "" : btn("", "finishHandover('none')", "Luovuta ilman tarkistusta")}
+  ${btn("", "cancelHandover()", "Peruuta")}
+</div>`;
+  }
+  document.getElementById("modalBody").innerHTML = body;
+  document.getElementById("modal").classList.remove("hidden");
+  setTimeout(() => document.getElementById("handoverCode")?.focus(), 50);
+}
+
+function finishHandover(check){
+  const p = pendingHandover;
+  pendingHandover = null;
+  closeModal();
+  if(p) p.onConfirm(check);
+}
+function cancelHandover(){
+  pendingHandover = null;
+  closeModal();
+}
+function submitHandoverCode(){
+  const j = pendingHandover && jobs.find(x => x.id === pendingHandover.id);
+  if(!j) return cancelHandover();
+  const typed = (document.getElementById("handoverCode")?.value || "").trim().toUpperCase();
+  if(typed.length === 4 && typed === pickupCode(j)) return finishHandover("code");
+  const err = document.getElementById("handoverErr");
+  if(err) err.style.display = "block";
+}
+function submitHandoverId(){
+  if(!confirm("Vahvistatko, että tarkistit asiakkaan kuvallisen henkilöllisyystodistuksen?")) return;
+  finishHandover("id");
+}
+// ---------------------------------------------------------------------------------------
 
 async function purgeImportedEmptyJobs(){
   const targets = jobs.filter(j => !j.loc && !j.date);
@@ -1515,8 +1683,20 @@ function openJob(id){
   const j=jobs.find(x=>x.id===id);
   document.getElementById("jobNo").textContent=j.id;
   
-  const trackUrl = trackingUrl(j.id);
-  const qrLink = `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(trackUrl)}`;
+  const trackUrl = trackingUrl(j);
+  const trackBlock = isTracked(j)
+    ? `<div style="display:flex;gap:15px;align-items:center;">
+        <img src="${qrDataUrl(trackUrl)}" style="width:90px;height:90px;border-radius:8px;border:1px solid #e6edef;image-rendering:pixelated;" alt="QR">
+        <div>
+          <b style="font-size:11px">Asiakkaan seuranta ✓</b>
+          <p style="font-size:11px;color:#71818a;margin:4px 0 0">Seurantakoodi: <b>${prettyToken(j.track_token)}</b><br>Noutokoodi (luovutuksessa): <b style="font-size:15px;letter-spacing:2px">${pickupCode(j)}</b></p>
+        </div>
+      </div>`
+    : `<div>
+        <b style="font-size:11px">Asiakkaan seuranta: ei käytössä</b>
+        <p style="font-size:11px;color:#71818a;margin:4px 0 8px">Normaali nopea työ. Erikoistyölle voit ottaa seurannan käyttöön (QR-kuitti, tilaviestit, noutokoodi).</p>
+        <button class="save" style="border:0;border-radius:9px;padding:10px 14px;cursor:pointer;background:var(--teal-light);color:var(--teal);" onclick="enableTracking('${j.id}')">🔔 Ota seuranta käyttöön</button>
+      </div>`;
 
   document.getElementById("jobDetail").innerHTML=`<div class="detail-grid">
     <div class="detail">
@@ -1542,13 +1722,7 @@ function openJob(id){
       <b style="font-size:11px">Toimitus</b><p style="font-size:13px">${j.date}</p>
       <b style="font-size:11px">Sisäinen huomautus</b><p style="font-size:12px;color:#71818a">${j.note}</p>
       <hr style="border:0;border-top:1px solid #e6edef;margin:18px 0">
-      <div style="display:flex;gap:15px;align-items:center;">
-        <img src="${qrLink}" style="width:75px;height:75px;border-radius:8px;border:1px solid #e6edef;">
-        <div>
-          <b style="font-size:11px">Asiakkaan seuranta (QR)</b>
-          <p style="font-size:11px;color:#71818a;margin:4px 0 0">Skannaa QR tai avaa linkki: <a href="${trackingUrl(j.id)}" target="_blank">${j.id}</a></p>
-        </div>
-      </div>
+      ${trackBlock}
     </div>
     <div class="detail"><b style="font-size:11px">Työnkulku</b><div class="timeline">${jobTimelineHtml(j)}</div>
       ${j.source==="whatsapp" && j.status==="waiting" ? `<button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:var(--teal);color:white;" onclick="setStatus('${j.id}','arrived')">📦 ASIAKAS SAAPUI — TUOTE TULI LIIKKEESEEN</button>` : ""}
@@ -1567,8 +1741,8 @@ function openJob(id){
 // printer is already installed on the device (tablet or computer) — no
 // printer-specific code needed here.
 function buildReceiptHtml(j){
-  const trackUrl = trackingUrl(j.id);
-  const qrLink = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(trackUrl)}`;
+  const tracked = isTracked(j);
+  const trackUrl = trackingUrl(j);
   const now = new Date();
   const stamp = `${String(now.getDate()).padStart(2,"0")}.${String(now.getMonth()+1).padStart(2,"0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
   return `
@@ -1579,7 +1753,7 @@ function buildReceiptHtml(j){
     <div class="r-rule"></div>
     <div class="r-title">VASTAANOTTOKUITTI</div>
     <div class="r-rule"></div>
-    <div class="r-kv"><span>Seurantakoodi</span><b>${j.id}</b></div>
+    <div class="r-kv"><span>Työnumero</span><b>${j.id}</b></div>
     <div class="r-kv"><span>Vastaanotettu</span><span>${stamp}</span></div>
     <div class="r-block-title">ASIAKAS</div>
     <div class="r-name">${j.name || "-"}</div>
@@ -1589,10 +1763,13 @@ function buildReceiptHtml(j){
     <div class="r-kv" style="margin-top:8px"><span>Arvioitu valmis</span><b>${j.date || ""}</b></div>
     ${j.customer_note ? `<div class="r-note">${j.customer_note}</div>` : ""}
     <div class="r-rule"></div>
+    ${tracked ? `
     <div class="r-qr-row">
-      <img class="r-qr" src="${qrLink}" width="70" height="70">
-      <div class="r-qr-text">Seuraa tilausta:<br><code>${trackUrl.replace(/^https?:\/\//,"")}</code></div>
+      <img class="r-qr" src="${qrDataUrl(trackUrl)}" width="96" height="96" style="image-rendering:pixelated">
+      <div class="r-qr-text">Seuraa tilausta:<br><code>tehtaankatusuutari.fi/seuranta</code><br>Seurantakoodi:<br><code>${prettyToken(j.track_token)}</code></div>
     </div>
+    <div class="r-pickup">NOUTOKOODI<b>${pickupCode(j)}</b><small>Ota tämä kuitti mukaan noutaessasi.</small></div>` : `
+    <div class="r-qr-text" style="text-align:center">Ota tämä kuitti tai kortti mukaan noutaessasi.</div>`}
     <div class="r-thanks"><span class="big">Kiitos, kun toit työn meille!</span>Tehtaankatu Suutari Palvelu</div>
   `;
 }
@@ -1854,7 +2031,15 @@ function receiptLines(j, width){
     ...wrap("Hinta: ", `${j.price} EUR`).map(t => ({ text: t })),
     ...wrap("Toimitus: ", j.date || "").map(t => ({ text: t })),
     { text: "" },
-    { text: "Skannaa ja seuraa tilausta:", center: true },
+    ...(isTracked(j) ? [
+      { text: "Seurantakoodi:", center: true },
+      { text: prettyToken(j.track_token), center: true, bold: true },
+      { text: `Noutokoodi: ${pickupCode(j)}`, center: true, bold: true },
+      { text: "Skannaa ja seuraa tilausta:", center: true },
+    ] : [
+      { text: "Ota kuitti tai kortti mukaan", center: true },
+      { text: "noutaessasi.", center: true },
+    ]),
   ];
 }
 
@@ -1883,7 +2068,7 @@ function buildEscPosReceipt(j, codePage = CODE_PAGE_CANDIDATES[0]){
   const width = starPrinter?.model.chars || 42;
   const bytes = [ESC, 0x40, ...codePage.bytes];
   for(const line of receiptLines(j, width)) pushText(bytes, line);
-  pushQr(bytes, trackingUrl(j.id));
+  if(isTracked(j)) pushQr(bytes, trackingUrl(j));
   pushText(bytes, { text: "Kiitos, kun toit työn meille!", center: true, bold: true });
   bytes.push(ESC, 0x45, 0, ESC, 0x61, 0);
   pushCut(bytes);
@@ -2020,7 +2205,20 @@ function selectStatus(id,s,btn){
 
 function setStatus(id,s){
   const j = jobs.find(job=>job.id===id);
+  if(s === "done" && j.status !== "done"){
+    requestHandover(j, check => applyStatus(id, s, check));
+    return;
+  }
+  applyStatus(id, s);
+}
+
+function applyStatus(id,s,handoverCheck){
+  const j = jobs.find(job=>job.id===id);
   j.status=s;
+  if(handoverCheck){
+    j.handover_check = handoverCheck;
+    dbUpdateOptional(id, { handover_check: handoverCheck });
+  }
   if (s === "done" && !j.delivered_at) {
     j.delivered_at = new Date().toISOString();
     saveState();
@@ -2040,7 +2238,7 @@ function setStatus(id,s){
   renderHome();
   renderJobs();
 
-  if (s === "ready" || s === "waiting") {
+  if (s === "ready" || s === "waiting" || s === "arrived" || s === "active") {
     setTimeout(() => {
       openNotificationModal(id, s);
     }, 300);
@@ -2051,8 +2249,22 @@ function quickSetStatus(e, id, newStatus){
   if(e) e.stopPropagation();
   const j = jobs.find(x => x.id === id);
   if(!j) return;
+  if(newStatus === "done" && j.status !== "done"){
+    requestHandover(j, check => applyQuickStatus(id, newStatus, check));
+    return;
+  }
+  applyQuickStatus(id, newStatus);
+}
+
+function applyQuickStatus(id, newStatus, handoverCheck){
+  const j = jobs.find(x => x.id === id);
+  if(!j) return;
 
   j.status = newStatus;
+  if(handoverCheck){
+    j.handover_check = handoverCheck;
+    dbUpdateOptional(id, { handover_check: handoverCheck });
+  }
   if(newStatus === "done" && !j.delivered_at){
     j.delivered_at = new Date().toISOString();
     saveState();
@@ -2067,7 +2279,7 @@ function quickSetStatus(e, id, newStatus){
   renderHome();
   renderJobs();
 
-  if (newStatus === "ready" || newStatus === "waiting") {
+  if (newStatus === "ready" || newStatus === "waiting" || newStatus === "arrived" || newStatus === "active") {
     setTimeout(() => {
       openNotificationModal(id, newStatus);
     }, 300);
@@ -2094,16 +2306,23 @@ function openNotificationModal(jobId, status) {
   const j = jobs.find(x => x.id === jobId);
   if(!j) return;
   
+  // Status messages are only for tracked (special) jobs; normal quick jobs get none
+  if(!isTracked(j)) return;
+
   const phone = j.phone || "0400000000"; 
   const name = j.name || "Asiakas";
   const product = j.product || "tuote";
   const work = j.work || "korjaustyö";
   
-  const trackUrl = trackingUrl(j.id);
+  const trackUrl = trackingUrl(j);
   
   let msg = "";
   if (status === "ready") {
-    msg = `Hei ${name}! Tuotteesi ${product} (${work}) on nyt valmis ja noudettavissa liikkeestämme. Tervetuloa! Seuraa tilauksen tilaa täältä: ${trackUrl}`;
+    msg = `Hei ${name}! Tuotteesi ${product} (${work}) on nyt valmis ja noudettavissa liikkeestämme. Tervetuloa! Ota kuitti mukaan noutaessasi (noutokoodi tarvitaan). Seuraa tilauksen tilaa täältä: ${trackUrl}`;
+  } else if (status === "arrived") {
+    msg = `Hei ${name}! Tuotteesi ${product} on saapunut liikkeeseemme ja työ aloitetaan pian. Voit seurata tilaa täältä: ${trackUrl}`;
+  } else if (status === "active") {
+    msg = `Hei ${name}! Tuotteesi ${product} (${work}) on nyt työn alla. Ilmoitamme, kun se on valmis. Voit seurata tilaa täältä: ${trackUrl}`;
   } else if (status === "waiting") {
     msg = `Hei ${name}! Tuotteesi ${product} (${work}) odottaa tällä hetkellä tarvittavia materiaaleja. Voit seurata tilaa täältä: ${trackUrl}`;
   }

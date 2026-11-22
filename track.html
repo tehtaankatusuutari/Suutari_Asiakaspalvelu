@@ -295,6 +295,10 @@ hr {
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+
 let supabaseClient = null;
 
 function initSupabase() {
@@ -403,19 +407,19 @@ function jobCardHtml(j) {
   `).join("");
 
   const noteHtml = j.customer_note
-    ? `<div class="customer-note"><b>Huomio suutarilta</b>${j.customer_note}</div>`
+    ? `<div class="customer-note"><b>Huomio suutarilta</b>${esc(j.customer_note)}</div>`
     : "";
 
   return `
     <div class="result-card" style="display:block;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;">
-        <h3>${j.id}</h3>
-        <span class="status-pill ${pillClass}">${statusLabel[j.status] || j.status}</span>
+        <h3>${esc(j.id)}</h3>
+        <span class="status-pill ${pillClass}">${esc(statusLabel[j.status] || j.status)}</span>
       </div>
       ${messageHtml}
-      <div class="info-row"><span>Tuote:</span><strong>${j.product}</strong></div>
-      <div class="info-row"><span>Tehty korjaus:</span><strong>${j.work}</strong></div>
-      <div class="info-row"><span>Arvioitu toimitus:</span><strong>${j.date}</strong></div>
+      <div class="info-row"><span>Tuote:</span><strong>${esc(j.product)}</strong></div>
+      <div class="info-row"><span>Tehty korjaus:</span><strong>${esc(j.work)}</strong></div>
+      <div class="info-row"><span>Arvioitu toimitus:</span><strong>${esc(j.date)}</strong></div>
       ${noteHtml}
       <hr>
       <div class="timeline">${timelineHtml}</div>
@@ -433,7 +437,7 @@ async function trackJob() {
   const jobs = raw.startsWith("#") ? await getJobByCode(raw) : await getJobsByTicket(raw);
 
   if(!jobs.length) {
-    container.innerHTML = `<p class="not-found">Tuloksia ei löytynyt haulla "${raw}". Varmista korttinumero tai työtilauskoodi.</p>`;
+    container.innerHTML = `<p class="not-found">Tuloksia ei löytynyt haulla "${esc(raw)}". Varmista korttinumero tai työtilauskoodi.</p>`;
     return;
   }
 
