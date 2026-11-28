@@ -637,11 +637,11 @@ function openIntake(prefill=null){
   </div>
   <div class="field"><label>Asiakas</label><input id="n" value="${prefill?.name||""}" placeholder="Nimi tai kuitin numero" oninput="delete this.dataset.auto"></div>
   <div class="field"><label>Puhelin</label><input id="p" value="${prefill?.phone||""}" placeholder="040..."></div>
-  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="suggestPriceFromAI()" oninput="renderQuickChips('prod')"></div>
+  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('prod');applyCatalogPrice()"></div>
   <div class="field full"><div id="prodChips" class="qchips"></div></div>
-  <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="suggestPriceFromAI()" oninput="renderQuickChips('work')"></div>
+  <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('work');applyCatalogPrice()"></div>
   <div class="field full"><div id="workChips" class="qchips"></div></div>
-  <div class="field"><label>Hinta (€)</label><input id="price" type="number" value="45"><small id="priceHint" style="display:none;color:var(--teal);font-weight:600;"></small></div>
+  <div class="field"><label>Hinta (€)</label><input id="price" type="number" value="45" oninput="this.dataset.manual='1';document.getElementById('priceHint').style.display='none'"><small id="priceHint" style="display:none;color:var(--teal);font-weight:600;"></small></div>
   <div class="field"><label>Toimitus</label><input id="date" type="date" value="${dateValue}" min="${localISO(new Date())}" oninput="document.getElementById('dateHint').style.display='none';renderIntakeDayPicker();"><small id="dateHint" style="color:var(--text-muted);${dateHint?"":"display:none;"}">${dateHint}</small></div>
   <div class="field full"><label>Valitse toimituspäivä</label><div id="intakeDayPicker" class="dp-wrap"></div></div>
   <div class="field full" style="background:#f5f8f9;border-radius:10px;padding:12px;">
@@ -720,29 +720,67 @@ function escapeHtml(text){
   return String(text).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 }
 
+// Catalog price for what is typed in Tuote / Korjaus. The repair's price wins
+// (it is what is actually charged); the product's price is the fallback.
+function catalogPriceFor(){
+  const val = id => (document.getElementById(id)?.value || "").trim().toLowerCase();
+  const find = (kind, name) => name ? catalogItems.find(c => c.kind === kind && c.price != null && c.name.toLowerCase() === name) : null;
+  return find("work", val("work")) || find("product", val("prod")) || null;
+}
+
+// Fills the price from the catalog when Tuote or Korjaus exactly matches a
+// listed name that has a price. Never overwrites a price the user has typed by
+// hand (price.dataset.manual); returns true when a price was applied.
+function applyCatalogPrice(){
+  const priceEl = document.getElementById("price");
+  if(!priceEl || priceEl.dataset.manual) return false;
+  const item = catalogPriceFor();
+  if(!item) return false;
+  priceEl.value = item.price;
+  const hint = document.getElementById("priceHint");
+  if(hint){ hint.style.color = "var(--teal)"; hint.textContent = `📋 Listan hinta: ${item.price} € (voit muuttaa)`; hint.style.display = "inline"; }
+  if(typeof updateTrackingSuggestion === "function") updateTrackingSuggestion();
+  return true;
+}
+
+async function setCatalogPrice(id, value){
+  const item = catalogItems.find(c => c.id === id);
+  if(!item) return;
+  const price = value === "" ? null : Math.max(0, +value);
+  if(price !== null && Number.isNaN(price)) return;
+  const { error } = await supabaseClient.from("catalog_items").update({ price }).eq("id", id);
+  if(error){
+    alert("Hinnan tallennus epäonnistui: " + error.message + "\n(Onko supabase/catalog_price_migration.sql ajettu?)");
+    renderCatalogSettings();
+    return;
+  }
+  item.price = price;
+}
+
 function renderCatalogSettings(){
   const host = document.getElementById("catalogSettings");
   if(!host) return;
   const column = (dbKind, title) => {
     const items = catalogItems.filter(c => c.kind === dbKind);
-    const rows = items.map(c => `<div class="cat-item"><span>${escapeHtml(c.name)}</span><button type="button" onclick="removeCatalogItem('${c.id}')">×</button></div>`).join("");
+    const rows = items.map(c => `<div class="cat-item"><span>${escapeHtml(c.name)}</span><input class="cat-price" type="number" min="0" step="1" placeholder="€" value="${c.price ?? ""}" title="Hinta (€)" onchange="setCatalogPrice('${c.id}', this.value)"><button type="button" onclick="removeCatalogItem('${c.id}')">×</button></div>`).join("");
     return `<div class="cat-col">
       <b>${title}</b>
       ${rows || '<small style="color:var(--text-muted);">Ei lisättyjä vielä</small>'}
       <div class="cat-add">
-        <input id="catInput-${dbKind}" placeholder="Uusi nimi" onkeydown="if(event.key==='Enter')addCatalogItem('${dbKind}')">
+        <input id="catInput-${dbKind}" placeholder="Uusi nimi" onkeydown="if(event.key==='Enter')addCatalogItem('${dbKind}')"><input id="catPrice-${dbKind}" class="cat-price" type="number" min="0" step="1" placeholder="€" onkeydown="if(event.key==='Enter')addCatalogItem('${dbKind}')">
         <button type="button" onclick="addCatalogItem('${dbKind}')">Lisää</button>
       </div>
     </div>`;
   };
   host.innerHTML = `<div style="font-weight:700;color:var(--primary);margin-bottom:8px;">📋 Tuote- ja korjauslista</div>
-    <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Nimet näkyvät uuden vastaanoton painikkeina kaikilla laitteilla.</p>
+    <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">Nimet näkyvät uuden vastaanoton painikkeina kaikilla laitteilla. Listan hinta täyttyy lomakkeelle automaattisesti, ja sitä voi muuttaa.</p>
     <div class="cat-grid">${column("product", "Tuotteet")}${column("work", "Korjaukset")}</div>`;
 }
 
 async function addCatalogItem(dbKind){
   const input = document.getElementById(`catInput-${dbKind}`);
   const name = input?.value.trim();
+  const priceRaw = document.getElementById(`catPrice-${dbKind}`)?.value;
   if(!name) return;
   if(catalogItems.some(c => c.kind === dbKind && c.name.toLowerCase() === name.toLowerCase())){
     input.value = "";
@@ -752,7 +790,7 @@ async function addCatalogItem(dbKind){
     alert("Tietokantaan ei ole yhteyttä.");
     return;
   }
-  const { data, error } = await supabaseClient.from("catalog_items").insert([{ kind: dbKind, name }]).select().single();
+  const { data, error } = await supabaseClient.from("catalog_items").insert([{ kind: dbKind, name, ...(priceRaw !== "" && priceRaw != null ? { price: Math.max(0, +priceRaw) } : {}) }]).select().single();
   if(error){
     alert("Lisäys epäonnistui: " + error.message);
     return;
@@ -790,7 +828,8 @@ function renderQuickChips(kind){
     b.onclick = () => {
       input.value = v;
       renderQuickChips(kind);
-      if(kind === "prod" || kind === "work") suggestPriceFromAI();
+      if(applyCatalogPrice()) return;
+      suggestPriceFromAI();
     };
     host.appendChild(b);
   });
@@ -954,6 +993,7 @@ async function saveJob(addAnother = false){
       document.getElementById("prod").value = "";
       document.getElementById("work").value = "";
       document.getElementById("price").value = "45";
+      delete document.getElementById("price").dataset.manual;
       document.getElementById("note").value = "";
       const trackedReset = document.getElementById("trackedChk");
       if (trackedReset) { trackedReset.checked = false; delete trackedReset.dataset.manual; }
@@ -1204,6 +1244,9 @@ async function suggestPriceFromAI(){
   if(!prodEl || !workEl || !priceEl) return;
   const product = prodEl.value.trim(), work = workEl.value.trim();
   if(!product && !work) return;
+  // A hand-typed price or a listed product price always wins over the AI guess.
+  if(priceEl.dataset.manual) return;
+  if(catalogPriceFor()) return;
 
   const apiKey = localStorage.getItem("suutari_gemini_key");
   if(!apiKey) return;
