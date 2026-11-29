@@ -469,16 +469,45 @@ document.querySelectorAll("[data-page]").forEach(x=>x.onclick=()=>showPage(x.dat
 function quickStatusBtn(j){
   if(j.status === "done") return "";
   if(j.status === "ready"){
-    return `<button class="quick-status-btn done-btn" onclick="quickSetStatus(event, '${j.id}', 'done')" title="Merkitse luovutetuksi (✔ Teslim)">✔ Luovuta</button>`;
+    return `<button class="quick-status-btn done-btn" onclick="quickSetStatus(event, '${j.id}', 'done')" title="Merkitse luovutetuksi">✔ Luovuta</button>`;
   }
-  return `<button class="quick-status-btn ready-btn" onclick="quickSetStatus(event, '${j.id}', 'ready')" title="Merkitse valmiiksi (✅ Hazır)">✅ Valmis</button>`;
+  return `<button class="quick-status-btn ready-btn" onclick="quickSetStatus(event, '${j.id}', 'ready')" title="Merkitse valmiiksi">✅ Valmis</button>`;
 }
 
 function jobLine(j){return `<div class="job-line" onclick="openJob('${j.id}')"><img class="thumb" src="${j.img||bag}"><div><b>${j.source==="whatsapp"?"💬 ":j.source==="order"?"📝 ":""}${j.id} · ${j.name}</b><small>${j.product} · ${j.work}</small></div><div class="job-price" onclick="event.stopPropagation()"><b>${j.price} €</b><div class="row-status"><span class="pill ${statusPillClass(j.status)}" onclick="openStatus('${j.id}')" title="Muut tilat">${statusLabel[j.status]||j.status}</span>${quickStatusBtn(j)}</div></div></div>`}
 
+// Jobs that need attention first: not yet handed over and not still waiting
+// for the product to arrive. Earliest delivery date (overdue included) comes
+// first; on the same day, jobs ready for pickup go before work in progress.
+const PRIORITY_STATUS_RANK = { late: 0, ready: 1, active: 2, arrived: 3 };
+
+function priorityJobs(limit = 3){
+  const due = j => parseFinDate(j.date)?.getTime() ?? Infinity;
+  return jobs
+    .filter(j => j.status in PRIORITY_STATUS_RANK)
+    .sort((a, b) => due(a) - due(b) || PRIORITY_STATUS_RANK[a.status] - PRIORITY_STATUS_RANK[b.status])
+    .slice(0, limit);
+}
+
+// "Myöhässä 2 pv" / "Tänään" / "Huomenna" / the plain date, counted from today.
+function dueLabel(j){
+  const due = parseFinDate(j.date);
+  if(!due) return { text: j.date || "–", late: false };
+  const now = new Date();
+  const days = Math.round((due - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+  if(days < 0) return { text: `Myöhässä ${-days} pv`, late: true };
+  if(days === 0) return { text: "Tänään", late: false };
+  if(days === 1) return { text: "Huomenna", late: false };
+  return { text: j.date, late: false };
+}
+
 function renderHome(){
   updateHeaderDate();
-  document.getElementById("priority").innerHTML=jobs.slice(0,3).map(j=>`<div class="priority" onclick="openJob('${j.id}')"><div class="priority-top"><span class="pill ${statusPillClass(j.status)}" onclick="event.stopPropagation();openStatus('${j.id}')" title="Muut tilat">${(statusLabel[j.status]||j.status).toUpperCase()}</span><div onclick="event.stopPropagation()">${quickStatusBtn(j)}</div><b>${j.loc}</b></div><h3>${j.id} · ${j.name}</h3><p>${j.product}<br>${j.work} · ${j.price} €<br>Toimitus: ${j.date}</p></div>`).join("");
+  const top = priorityJobs();
+  document.getElementById("priority").innerHTML = top.length ? top.map(j=>{
+    const d = dueLabel(j);
+    return `<div class="priority" onclick="openJob('${j.id}')"><div class="priority-top"><span class="pill ${statusPillClass(j.status)}" onclick="event.stopPropagation();openStatus('${j.id}')" title="Muut tilat">${(statusLabel[j.status]||j.status).toUpperCase()}</span><div onclick="event.stopPropagation()">${quickStatusBtn(j)}</div><b>${j.loc}</b></div><h3>${j.id} · ${j.name}</h3><p>${j.product}<br>${j.work} · ${j.price} €<br>Toimitus: <strong${d.late ? ' style="color:#d92d20;"' : ""}>${d.text}</strong></p></div>`;
+  }).join("") : `<div class="priority" style="cursor:default;"><h3>✨ Ei kiireellisiä töitä</h3><p>Kaikki on ajan tasalla.</p></div>`;
   renderMorningBrief();
   renderTodos();
   renderIntakeChart();
@@ -3776,7 +3805,7 @@ function renderMorningBrief() {
   const afterClosingBrief = isAfterClosing();
   const dueTodayJobs = jobs.filter(j => j.date === referenceDateStr() && j.status !== "done");
   const dueTodaySum = dueTodayJobs.reduce((a,j)=>a+(Number(j.price)||0),0);
-  if (dueTodayJobs.length > 0) items.push(`💶 ${afterClosingBrief ? "Huomenna" : "Tänään"} odotettu tahsilat: <strong>€${dueTodaySum}</strong> (${dueTodayJobs.length} työtä).`);
+  if (dueTodayJobs.length > 0) items.push(`💶 ${afterClosingBrief ? "Huomenna" : "Tänään"} odotettu kassatulo: <strong>€${dueTodaySum}</strong> (${dueTodayJobs.length} työtä).`);
 
   if (items.length > 0) {
     briefList.innerHTML = items.map(item => `<li>${item}</li>`).join("");
@@ -3800,7 +3829,7 @@ function renderTodos() {
   if (!listEl || !countEl) return;
 
   const activeCount = todos.filter(t => !t.done).length;
-  countEl.textContent = `${activeCount} active`;
+  countEl.textContent = `${activeCount} kesken`;
 
   if (todos.length === 0) {
     listEl.innerHTML = `<div style="text-align:center; color:var(--text-muted); font-size:12px; padding:20px 0;">Ei tehtäviä. Lisää ensimmäinen ylhäältä!</div>`;

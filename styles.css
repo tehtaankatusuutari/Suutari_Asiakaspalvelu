@@ -3571,3 +3571,35 @@ img[src*="netlify"],
   text-align: right;
 }
 .cat-add .cat-price { margin: 0; padding: 8px; }
+
+/* Home: four key tiles up front, the rest folded into "Lisää lukuja" */
+.stats-main {
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 20px;
+}
+@media (max-width: 1080px) {
+  .stats-main { grid-template-columns: repeat(2, 1fr); }
+}
+.stats-more {
+  margin-bottom: 28px;
+}
+.stats-more summary {
+  display: inline-block;
+  cursor: pointer;
+  padding: 8px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+  margin-bottom: 14px;
+}
+.stats-more summary::-webkit-details-marker { display: none; }
+.stats-more summary::before { content: "＋ "; }
+.stats-more[open] summary::before { content: "− "; }
+.stats-more .stats { margin-bottom: 0; }
+.stats-more .stats {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}

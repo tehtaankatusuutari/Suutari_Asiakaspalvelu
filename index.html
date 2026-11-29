@@ -125,7 +125,7 @@
   <div id="morningBrief" class="card" style="display:none; margin-bottom: 25px; border-left: 5px solid var(--teal); background: linear-gradient(135deg, rgba(19, 140, 140, 0.05) 0%, rgba(15, 45, 74, 0.02) 100%); padding: 20px;">
     <div style="display:flex; justify-content:space-between; align-items:flex-start;">
       <div style="text-align:left; width:100%;">
-        <span class="eyebrow" style="color:var(--teal); font-weight:700;">💡 PÄIVÄN BRIEFFI (SABAH ÖZETİ)</span>
+        <span class="eyebrow" style="color:var(--teal); font-weight:700;">💡 PÄIVÄN YHTEENVETO</span>
         <h3 style="margin:5px 0 8px; font-size:16px; color:var(--primary); font-family:var(--font-heading);" id="briefGreeting">Hei! Tässä ovat tärkeimmät huomiot tälle päivälle:</h3>
         <ul id="briefList" style="margin:5px 0 0; padding-left:18px; font-size:13px; color:var(--text-main); line-height:1.7;">
         </ul>
@@ -137,20 +137,23 @@
   <div class="section-title">
     <h2>💶 Päivän tilanne</h2>
   </div>
-  <div class="stats daily-stats">
-    <div class="stat blue"><small>Vastaanotettu tänään</small><strong id="statIncomingToday">0</strong><span>Uutta tuotetta</span></div>
-    <div class="stat teal" onclick="goHomeStat('ready')"><small>Valmis noudettavaksi</small><strong id="statReadyToday">0</strong><span>Asiakasta odottaa</span></div>
-    <div class="stat purple"><small>Luovutettu tänään</small><strong id="statDeliveredToday">0</strong><span>Noudettu</span></div>
-    <div class="stat green"><small>Päivän liikevaihto</small><strong id="statRevenueToday">€0</strong><span>Luovutetuista töistä</span></div>
-  </div>
-
-  <div class="stats">
+  <div class="stats stats-main">
     <div class="stat red" onclick="goHomeStat('needs-action')"><small>Toimenpiteitä tarvitaan</small><strong id="statActionsNeeded">0</strong><span>Tänään</span></div>
     <div class="stat orange" onclick="goHomeStat('today')"><small id="statDueTodayLabel">Toimitus tänään</small><strong id="statDueToday">0</strong><span id="statDueTodaySpan">2 tunnin sisällä</span></div>
+    <div class="stat teal" onclick="goHomeStat('ready')"><small>Valmis noudettavaksi</small><strong id="statReadyToday">0</strong><span>Asiakasta odottaa</span></div>
     <div class="stat blue" onclick="goHomeStat('active')"><small>Verstaalla</small><strong id="statInProgress">0</strong><span>Työn alla</span></div>
-    <div class="stat purple" onclick="goHomeStat('whatsapp-waiting')"><small>WhatsApp odottaa</small><strong id="statNewMsg">0</strong><span>Tuote ei vielä saapunut</span></div>
-    <div class="stat red" onclick="goHomeStat('overdue-unclaimed')"><small>Ei noudettu, siirretty</small><strong id="statOverdueCount">0</strong><span id="statOverdueSum">€0</span></div>
   </div>
+
+  <details class="stats-more">
+    <summary>Lisää lukuja</summary>
+    <div class="stats">
+      <div class="stat blue"><small>Vastaanotettu tänään</small><strong id="statIncomingToday">0</strong><span>Uutta tuotetta</span></div>
+      <div class="stat purple"><small>Luovutettu tänään</small><strong id="statDeliveredToday">0</strong><span>Noudettu</span></div>
+      <div class="stat green"><small>Päivän liikevaihto</small><strong id="statRevenueToday">€0</strong><span>Luovutetuista töistä</span></div>
+      <div class="stat purple" onclick="goHomeStat('whatsapp-waiting')"><small>WhatsApp odottaa</small><strong id="statNewMsg">0</strong><span>Tuote ei vielä saapunut</span></div>
+      <div class="stat red" onclick="goHomeStat('overdue-unclaimed')"><small>Ei noudettu, siirretty</small><strong id="statOverdueCount">0</strong><span id="statOverdueSum">€0</span></div>
+    </div>
+  </details>
 
   <div class="section-title">
     <h2>⚡ Tärkeät työt</h2>
@@ -167,11 +170,11 @@
       <!-- Tehtävälista (Muistilista) -->
       <div class="card">
         <div class="card-title">
-          <h2>📝 Tehtävälista (Muistilista)</h2>
-          <span id="todoCount" style="font-size:11px; color:var(--text-muted); font-weight:600;">0 active</span>
+          <h2>📝 Tehtävälista</h2>
+          <span id="todoCount" style="font-size:11px; color:var(--text-muted); font-weight:600;">0 kesken</span>
         </div>
         <div style="display:flex; gap:8px; margin-bottom:15px;">
-          <input type="text" id="todoInput" placeholder="Esim: A3-07 liimaus, boya siparişi..." style="flex:1; padding:10px; border-radius:8px; border:1px solid var(--border-color); font-size:12px; outline:none; font-family:inherit; background:var(--bg-main);" onkeydown="if(event.key==='Enter')addTodoTask()">
+          <input type="text" id="todoInput" placeholder="Esim: A3-07 liimaus, värin tilaus..." style="flex:1; padding:10px; border-radius:8px; border:1px solid var(--border-color); font-size:12px; outline:none; font-family:inherit; background:var(--bg-main);" onkeydown="if(event.key==='Enter')addTodoTask()">
           <button onclick="addTodoTask()" style="padding:10px 14px; background:var(--primary); color:white; border:0; border-radius:8px; font-weight:700; cursor:pointer; font-size:13px; font-family:inherit;">＋</button>
         </div>
         <div id="todoList" style="display:grid; gap:8px; max-height:220px; overflow:auto; padding-right:4px;">
@@ -209,7 +212,7 @@
       <button onclick="setJobFilter('active', this)">Työn alla</button>
       <button onclick="setJobFilter('waiting', this)">Odottaa</button>
       <button onclick="setJobFilter('ready', this)">Valmis</button>
-      <button onclick="setJobFilter('done', this)">✔ Teslim edildi</button>
+      <button onclick="setJobFilter('done', this)">✔ Luovutettu</button>
     </div>
     <button id="bulkModeBtn" class="bulk-toggle-btn" onclick="toggleBulkMode()">☑ Toplu muokkaus</button>
   </div>
@@ -348,11 +351,11 @@
       
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:15px;margin-bottom:20px;">
         <div style="text-align:center;">
-          <b style="font-size:11px;display:block;margin-bottom:6px;color:var(--text-muted)">ENNEN (Öncesi)</b>
+          <b style="font-size:11px;display:block;margin-bottom:6px;color:var(--text-muted)">ENNEN</b>
           <img id="beforeImgPreview" src="https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=500&q=80" style="width:100%;height:130px;object-fit:cover;border-radius:8px;border:1px solid var(--border-color)">
         </div>
         <div style="text-align:center;">
-          <b style="font-size:11px;display:block;margin-bottom:6px;color:var(--text-muted)">JÄLKEEN (Sonrası)</b>
+          <b style="font-size:11px;display:block;margin-bottom:6px;color:var(--text-muted)">JÄLKEEN</b>
           <label class="dropzone" style="border:2px dashed var(--border-color);border-radius:8px;height:130px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;background:var(--bg);overflow:hidden;box-sizing:border-box;">
             <input type="file" id="afterFile" accept="image/*" style="display:none" onchange="loadAfterImage(event)">
             <img id="afterImgPreview" style="display:none;width:100%;height:100%;object-fit:cover;">
@@ -539,7 +542,7 @@
   <div class="card" style="max-width: 600px; margin-top: 20px;">
     <div class="card-title"><h2>AI-apurin ohjeet ja hinnasto</h2></div>
     <p style="font-size: 12px; color: var(--text-muted); line-height: 1.6; margin-bottom: 12px;">
-      Kirjoita tähän ateljeesi hinnasto ja säännöt Fince tai Türkçe. Tekoäly lukee nämä ohjeet aina kun se tekee hinta- ja työarvioita.
+      Kirjoita tähän ateljeesi hinnasto ja säännöt suomeksi tai turkiksi. Tekoäly lukee nämä ohjeet aina kun se tekee hinta- ja työarvioita.
     </p>
     <div class="form">
       <div class="field full">
