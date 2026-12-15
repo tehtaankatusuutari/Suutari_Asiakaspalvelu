@@ -100,12 +100,14 @@ function checkSyncParam() {
       const encoded = hash.slice("#sync=".length);
       const decoded = decodeURIComponent(encoded);
       const data = JSON.parse(atob(decoded));
-      if (data.url && data.key) {
+      // A link must never be able to point the app (and the staff password typed
+      // into its login screen) at somebody else's server: only genuine Supabase
+      // addresses are accepted, and only after the user confirms the target.
+      const validUrl = typeof data.url === "string" && /^https:\/\/[a-z0-9]{10,30}\.supabase\.co\/?$/.test(data.url);
+      if (data.url && data.key && validUrl &&
+          confirm("Vaihdetaanko tämän laitteen tietokanta osoitteeseen:\n" + data.url + "\n\nJatka vain, jos loit linkin itse.")) {
         localStorage.setItem("suutari_db_url", data.url);
         localStorage.setItem("suutari_db_key", data.key);
-        if (data.geminiKey) {
-          localStorage.setItem("suutari_gemini_key", data.geminiKey);
-        }
         if (data.aiInstructions) {
           localStorage.setItem("suutari_ai_instructions", data.aiInstructions);
         }
@@ -121,7 +123,7 @@ checkSyncParam();
 
 if (sessionStorage.getItem("suutari_sync_success") === "true") {
   sessionStorage.removeItem("suutari_sync_success");
-  alert("Asetukset (Supabase-tietokanta ja AI-avain) tuotu onnistuneesti tälle laitteelle!");
+  alert("Asetukset (Supabase-tietokanta) tuotu onnistuneesti tälle laitteelle!");
 }
 
 function initSupabase() {
@@ -2798,6 +2800,7 @@ async function checkAuth() {
     rolloverOverdueDates();
     renderHome();
   } else {
+    clearLocalCache();
     showLoginScreen();
   }
 }
@@ -2832,6 +2835,14 @@ async function login() {
   renderHome();
 }
 
+// Customer data cached in the browser (names, phones, job notes) must not
+// outlive the login session.
+function clearLocalCache(){
+  ["suutari_jobs", "suutari_seqs", "suutari_todos", "suutari_photo_cleanup"].forEach(k => {
+    try { localStorage.removeItem(k); } catch(e) {}
+  });
+}
+
 async function logout() {
   if (supabaseClient) {
     try {
@@ -2842,8 +2853,24 @@ async function logout() {
   }
   currentUser = null;
   jobs = [];
+  todos = [];
+  clearLocalCache();
   showLoginScreen();
 }
+
+// Logs out after a period without any tap/click/keypress, so a phone or
+// computer left open (or lost) does not stay signed in for good.
+const IDLE_LOGOUT_MS = 2 * 60 * 60 * 1000; // 2 hours
+let lastActivityAt = Date.now();
+["click", "keydown", "touchstart", "pointerdown"].forEach(evt =>
+  document.addEventListener(evt, () => { lastActivityAt = Date.now(); }, { passive: true, capture: true })
+);
+function checkIdleLogout(){
+  if(!currentUser) return;
+  if(Date.now() - lastActivityAt > IDLE_LOGOUT_MS) logout();
+}
+setInterval(checkIdleLogout, 60 * 1000);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) checkIdleLogout(); });
 
 async function sendPasswordReset() {
   const email = document.getElementById("loginUser").value.trim();
@@ -3826,7 +3853,6 @@ async function testAISettings() {
 function copySyncLink() {
   const url = localStorage.getItem("suutari_db_url") || "";
   const key = localStorage.getItem("suutari_db_key") || "";
-  const geminiKey = localStorage.getItem("suutari_gemini_key") || "";
   const aiInstructions = localStorage.getItem("suutari_ai_instructions") || "";
 
   if (!url || !key) {
@@ -3834,7 +3860,7 @@ function copySyncLink() {
     return;
   }
 
-  const payload = { url, key, geminiKey, aiInstructions };
+  const payload = { url, key, aiInstructions };
   const encoded = btoa(JSON.stringify(payload));
   // URL fragment (#), not a query string — never sent to the server/CDN logs.
   const syncLink = `${window.location.origin}${window.location.pathname}#sync=${encodeURIComponent(encoded)}`;
@@ -3843,7 +3869,7 @@ function copySyncLink() {
     const statusEl = document.getElementById("syncStatus");
     statusEl.style.display = "block";
     statusEl.textContent = "Synkronointilinkki kopioitu leikepöydälle! Avaa tämä linkki puhelimellasi tai kotikoneellasi.";
-    alert("Synkronointilinkki kopioitu leikepöydälle!\n\nVoit nyt avata tämän linkin millä tahansa muulla laitteella synkronoidaksesi asetukset automaattisesti. Huom: linkki paljastaa tietokantayhteytesi jos joku muu sen näkee, joten lähetä se vain luotetulla kanavalla. Kirjautuminen vaaditaan silti erikseen uudella laitteella.");
+    alert("Synkronointilinkki kopioitu leikepöydälle!\n\nVoit nyt avata tämän linkin millä tahansa muulla laitteella synkronoidaksesi asetukset automaattisesti. Linkki ei sisällä AI-avainta eikä salasanaa. Kirjautuminen vaaditaan silti erikseen uudella laitteella. AI-avain on syötettävä käsin.");
   }).catch(err => {
     alert("Kopiointi epäonnistui: " + err.message);
   });
