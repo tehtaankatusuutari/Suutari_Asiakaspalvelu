@@ -908,8 +908,9 @@ main {
 .quick-status-btn {
   border: 0;
   border-radius: 20px;
-  padding: 3.5px 9px;
-  font-size: 9.5px;
+  padding: 7px 14px;
+  min-height: 32px;
+  font-size: 11px;
   font-weight: 800;
   font-family: var(--font-heading);
   text-transform: uppercase;
@@ -2873,8 +2874,9 @@ main {
     display: none;
   }
   .quick-status-btn {
-    padding: 3px 7px;
-    font-size: 8.5px;
+    padding: 7px 12px;
+    min-height: 34px;
+    font-size: 10.5px;
     letter-spacing: 0.02em;
   }
   .table-row {

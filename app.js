@@ -1762,6 +1762,9 @@ function enableTracking(id){
 let pendingHandover = null;
 
 function requestHandover(j, onConfirm){
+  // Ordinary jobs are handed over with a single tap. Only special/tracked jobs
+  // (opt-in "Seuranta ja viestit") still ask for the pickup code or an ID check.
+  if(!isTracked(j)){ onConfirm("none"); return; }
   pendingHandover = { id: j.id, onConfirm };
   const last4 = String(j.phone || "").replace(/\D/g, "").slice(-4);
   const btn = (extra, action, label) => `<button class="wide-btn" style="${extra}" onclick="${action}">${label}</button>`;
