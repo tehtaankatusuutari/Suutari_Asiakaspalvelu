@@ -1,5 +1,15 @@
 const bag="https://images.unsplash.com/photo-1584917865442-de89df76afd3?auto=format&fit=crop&w=500&q=80";
 
+// A job photo that was deleted from storage (e.g. by the month-end cleanup or
+// by hand) would show as a broken image; fall back to the placeholder bag.
+document.addEventListener("error", e => {
+  const el = e.target;
+  if(el && el.tagName === "IMG" && !el.dataset.photoFallback && (el.getAttribute("src") || "").includes("/job-photos/")){
+    el.dataset.photoFallback = "1";
+    el.src = bag;
+  }
+}, true);
+
 // Safety net: surface any otherwise-silent JS error on screen (once per
 // page load) instead of a button/action just appearing to do nothing.
 let __shownErrorAlert = false;
@@ -39,8 +49,31 @@ function blobToDataURL(blob) {
 // which silently broke syncing across devices. Storage keeps each jobs row
 // tiny (just a URL string) so listing/syncing jobs stays fast regardless of
 // how many photos have been taken.
+// Shrinks a phone photo (often 3-8 MB) to roughly 150-300 KB before upload so
+// the free Supabase storage quota (1 GB) lasts. Falls back to the original
+// file if the browser can't decode it (e.g. HEIC outside Safari).
+async function compressImage(file, maxSide = 1600, quality = 0.8) {
+  try {
+    if (!file.type || !file.type.startsWith("image/") || file.type === "image/gif") return file;
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", quality));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } catch (err) {
+    console.warn("Image compression skipped:", err.message || err);
+    return file;
+  }
+}
+
 async function uploadJobImage(file, jobId, tag) {
   if (!supabaseClient) throw new Error("Ei yhteyttä tietokantaan");
+  file = await compressImage(file);
   const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
   const path = `${jobId.replace(/[^a-zA-Z0-9-]/g, "")}-${tag}-${Date.now()}.${ext}`;
   const { error } = await supabaseClient.storage.from("job-photos").upload(path, file, {
@@ -375,6 +408,54 @@ async function syncFromDb() {
   }
 }
 
+// Photos of handed-over jobs are only needed until the month ends. Once per
+// day (after a successful sync) this deletes the photo files of jobs
+// delivered before the first of the current month and clears their image
+// fields. Social-post images and photos of open jobs are never touched.
+const PHOTO_BUCKET_MARKER = "/job-photos/";
+function photoPathFromUrl(url){
+  if(typeof url !== "string") return null;
+  const i = url.indexOf(PHOTO_BUCKET_MARKER);
+  return i < 0 ? null : decodeURIComponent(url.slice(i + PHOTO_BUCKET_MARKER.length).split("?")[0]);
+}
+
+async function cleanupOldPhotos(){
+  try{
+    if(!supabaseClient || !jobs.length) return;
+    const todayKey = localISO(new Date());
+    if(localStorage.getItem("suutari_photo_cleanup") === todayKey) return;
+
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const deliveredDate = j => j.delivered_at ? new Date(j.delivered_at) : parseFinDate(j.date);
+    const old = jobs.filter(j => {
+      if(j.status !== "done" || (!photoPathFromUrl(j.img) && !photoPathFromUrl(j.img_after))) return false;
+      const d = deliveredDate(j);
+      return d && d < monthStart;
+    });
+    if(!old.length){ localStorage.setItem("suutari_photo_cleanup", todayKey); return; }
+
+    let removedFiles = 0;
+    for(const j of old){
+      const paths = [photoPathFromUrl(j.img), photoPathFromUrl(j.img_after)].filter(Boolean);
+      const { error: rmErr } = await supabaseClient.storage.from("job-photos").remove(paths);
+      if(rmErr){ console.error("Photo cleanup failed:", rmErr.message); continue; }
+      const { error: upErr } = await supabaseClient.from("jobs").update({ img: null, img_after: null }).eq("id", j.id);
+      if(upErr){ console.error("Photo cleanup (jobs) failed:", upErr.message); continue; }
+      j.img = null; j.img_after = null;
+      removedFiles += paths.length;
+    }
+    localStorage.setItem("suutari_photo_cleanup", todayKey);
+    if(removedFiles){
+      saveState();
+      renderHome();
+      showToast(`🧹 Vanhoja valokuvia poistettu: ${removedFiles}`);
+    }
+  }catch(err){
+    console.error("Photo cleanup error:", err.message || err);
+  }
+}
+
 async function initData(){
   const storedJobs=localStorage.getItem("suutari_jobs");
   const storedSeqs=localStorage.getItem("suutari_seqs");
@@ -408,7 +489,7 @@ async function initData(){
   // Try to connect to Supabase and pull fresh data
   if (initSupabase()) {
     console.log("Supabase connected! Syncing...");
-    await syncFromDb();
+    if (await syncFromDb()) cleanupOldPhotos();
   }
 }
 
@@ -1774,7 +1855,7 @@ function openJob(id){
     <div class="detail">
       <div style="display:flex;gap:16px;align-items:center;margin-bottom:15px;">
         <div style="position:relative;cursor:pointer;" onclick="document.getElementById('detailBeforeFile').click()">
-          <img src="${j.img}" id="detailBeforePreview" style="width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid #e6edef;">
+          <img src="${j.img || bag}" id="detailBeforePreview" style="width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid #e6edef;">
           <span style="position:absolute;bottom:4px;left:4px;background:rgba(15,45,74,0.85);color:white;font-size:9px;padding:2px 6px;border-radius:4px;font-weight:700">ENNEN</span>
           <input type="file" id="detailBeforeFile" accept="image/*" style="display:none" onchange="uploadDetailBeforeImage(event, '${j.id}')">
         </div>
