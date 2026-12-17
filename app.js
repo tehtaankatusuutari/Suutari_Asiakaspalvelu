@@ -593,7 +593,7 @@ function renderHome(){
   const top = priorityJobs();
   document.getElementById("priority").innerHTML = top.length ? top.map(j=>{
     const d = dueLabel(j);
-    return `<div class="priority" onclick="openJob('${j.id}')"><div class="priority-top"><span class="pill ${statusPillClass(j.status)}" onclick="event.stopPropagation();openStatus('${j.id}')" title="Muut tilat">${(statusLabel[j.status]||j.status).toUpperCase()}</span><div onclick="event.stopPropagation()">${quickStatusBtn(j)}</div><b>${j.loc}</b></div><h3>${j.id} · ${j.name}</h3><p>${j.product}<br>${j.work} · ${j.price} €<br>Toimitus: <strong${d.late ? ' style="color:#d92d20;"' : ""}>${d.text}</strong></p></div>`;
+    return `<div class="priority st-${j.status}" onclick="openJob('${j.id}')"><div class="priority-top"><span class="pill ${statusPillClass(j.status)}" onclick="event.stopPropagation();openStatus('${j.id}')" title="Muut tilat">${(statusLabel[j.status]||j.status).toUpperCase()}</span><div onclick="event.stopPropagation()">${quickStatusBtn(j)}</div><b>${j.loc}</b></div><h3>${j.id} · ${j.name}</h3><p>${j.product}<br>${j.work} · ${j.price} €<br>Toimitus: <strong${d.late ? ' style="color:#d92d20;"' : ""}>${d.text}</strong></p></div>`;
   }).join("") : `<div class="priority" style="cursor:default;"><h3>✨ Ei kiireellisiä töitä</h3><p>Kaikki on ajan tasalla.</p></div>`;
   renderMorningBrief();
   renderTodos();
@@ -754,9 +754,10 @@ function openIntake(prefill=null){
   </div>
   <div class="field"><label>Asiakas</label><input id="n" value="${prefill?.name||""}" placeholder="Nimi tai kuitin numero" oninput="delete this.dataset.auto;updateTicketHint()"><small id="ticketHint" style="display:none;color:#d92d20;font-weight:700;margin-top:4px;"></small></div>
   <div class="field"><label>Puhelin</label><input id="p" value="${prefill?.phone||""}" placeholder="040..."></div>
-  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('prod');applyCatalogPrice()"></div>
+  <div class="field full"><label>Tuoteryhmä</label><div id="groupTabs" class="group-tabs"></div></div>
+  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="syncIntakeGroup('prod');renderQuickChips('prod');applyCatalogPrice()"></div>
   <div class="field full"><div id="prodChips" class="qchips"></div></div>
-  <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('work');applyCatalogPrice()"></div>
+  <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="syncIntakeGroup('work');renderQuickChips('work');applyCatalogPrice()"></div>
   <div class="field full"><div id="workChips" class="qchips"></div></div>
   <div class="field full"><label>Vastaanottokunto / huomiot <small style="font-weight:400;color:var(--text-muted);">(tulostuu kuitille ja kuntoraporttiin)</small></label><textarea id="conditionNote" rows="2" placeholder="Esim. naarmuja kulmissa, vuori repeytynyt vasemmalta, ei alkuperäistä pölypussia"></textarea></div>
   <div class="field"><label>Hinta (€)</label><input id="price" type="number" value="45" oninput="this.dataset.manual='1';document.getElementById('priceHint').style.display='none'"><small id="priceHint" style="display:none;color:var(--teal);font-weight:600;"></small></div>
@@ -831,7 +832,81 @@ function quickChoices(kind){
   const managed = catalogItems.filter(c => c.kind === dbKind).map(c => c.name);
   const learned = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
   const base = [...document.querySelectorAll(`#${listId} option`)].map(o => o.value);
-  return [...new Set([...managed, ...learned, ...base])].slice(0, 20);
+  return [...new Set([...managed, ...learned, ...base])].slice(0, 80);
+}
+
+// Product / repair groups for the intake buttons. A catalog item's own group
+// (catalog_items.grp, if that column exists) wins; otherwise the group comes
+// from keywords in the name, and for a product without any keyword (a brand
+// name) from the repairs it was brought in for before.
+const ITEM_GROUPS = [
+  { key: "kengat",   label: "Kengät",   icon: "👟", re: /kengä|kenkä|saapp|saapa|korko|pohja|venyt|tossu|sandaal|tanssi|kiillat/i },
+  { key: "laukut",   label: "Laukut",   icon: "👜", re: /laukku|laukun|kahva|hihna|reppu|lompak|salkku|vyö/i },
+  { key: "vaatteet", label: "Vaatteet", icon: "🧥", re: /takki|vaate|nappi|ompel|housu|mekko|hame|paita/i },
+  { key: "muut",     label: "Muut",     icon: "🔧", re: null }
+];
+let intakeGroup = (() => { try { return localStorage.getItem("suutari_intake_group") || "kengat"; } catch(e) { return "kengat"; } })();
+
+function itemGroupOf(kind, name){
+  const dbKind = kind === "prod" ? "product" : "work";
+  const lower = String(name || "").trim().toLowerCase();
+  const cat = catalogItems.find(c => c.kind === dbKind && c.name.toLowerCase() === lower);
+  if(cat && ITEM_GROUPS.some(g => g.key === cat.grp)) return cat.grp;
+  const hit = ITEM_GROUPS.find(g => g.re && g.re.test(lower));
+  if(hit) return hit.key;
+  if(kind === "prod"){
+    const tally = {};
+    jobs.forEach(j => {
+      if(String(j.product || "").trim().toLowerCase() !== lower) return;
+      const g = itemGroupOf("work", j.work || "");
+      if(g !== "muut") tally[g] = (tally[g] || 0) + 1;
+    });
+    const best = Object.keys(tally).sort((a, b) => tally[b] - tally[a])[0];
+    if(best) return best;
+  }
+  return "muut";
+}
+
+function visibleChoices(kind){
+  const all = quickChoices(kind);
+  return intakeGroup === "all" ? all : all.filter(v => itemGroupOf(kind, v) === intakeGroup);
+}
+
+function catalogPriceOf(kind, name){
+  const dbKind = kind === "prod" ? "product" : "work";
+  const lower = String(name || "").trim().toLowerCase();
+  const c = catalogItems.find(x => x.kind === dbKind && x.name.toLowerCase() === lower);
+  return c && c.price != null ? c.price : null;
+}
+
+function setIntakeGroup(key){
+  intakeGroup = key;
+  try { localStorage.setItem("suutari_intake_group", key); } catch(e) {}
+  renderQuickChips("prod");
+  renderQuickChips("work");
+}
+
+// When a known product or repair is typed, switch to its group so its buttons show.
+function syncIntakeGroup(kind){
+  const v = (document.getElementById(kind === "prod" ? "prod" : "work")?.value || "").trim();
+  if(!v || intakeGroup === "all") return;
+  if(!quickChoices(kind).some(x => x.toLowerCase() === v.toLowerCase())) return;
+  const g = itemGroupOf(kind, v);
+  if(g !== intakeGroup) setIntakeGroup(g);
+}
+
+function renderGroupTabs(){
+  const host = document.getElementById("groupTabs");
+  if(!host) return;
+  host.replaceChildren();
+  [...ITEM_GROUPS, { key: "all", label: "Kaikki", icon: "☰" }].forEach(g => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "gtab" + (intakeGroup === g.key ? " on" : "");
+    b.innerHTML = `<span class="gicon">${g.icon}</span>${g.label}`;
+    b.onclick = () => setIntakeGroup(g.key);
+    host.appendChild(b);
+  });
 }
 
 function escapeHtml(text){
@@ -938,11 +1013,19 @@ function renderQuickChips(kind){
   const input = document.getElementById(kind === "prod" ? "prod" : "work");
   if(!host || !input) return;
   host.replaceChildren();
-  quickChoices(kind).forEach(v => {
+  if(kind === "prod") renderGroupTabs();
+  visibleChoices(kind).forEach(v => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "qchip" + (input.value.trim() === v ? " on" : "");
     b.textContent = v;
+    const price = catalogPriceOf(kind, v);
+    if(price != null){
+      const tag = document.createElement("span");
+      tag.className = "qprice";
+      tag.textContent = `${price} €`;
+      b.appendChild(tag);
+    }
     b.onclick = () => {
       input.value = v;
       renderQuickChips(kind);
