@@ -301,8 +301,12 @@ function notifyDbError(action, error) {
 async function dbInsertJob(j) {
   if (supabaseClient) {
     try {
-      const { error } = await supabaseClient.from("jobs").insert([j]);
+      // condition_note lives in a column added by a later migration; it is saved
+      // separately so a missing column can never make the whole job insert fail.
+      const { condition_note, ...row } = j;
+      const { error } = await supabaseClient.from("jobs").insert([row]);
       if(error) notifyDbError("uuden työn tallennus", error);
+      else if(condition_note) dbUpdateOptional(j.id, { condition_note });
     } catch(err) {
       notifyDbError("uuden työn tallennus", err);
     }
@@ -754,6 +758,7 @@ function openIntake(prefill=null){
   <div class="field full"><div id="prodChips" class="qchips"></div></div>
   <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('work');applyCatalogPrice()"></div>
   <div class="field full"><div id="workChips" class="qchips"></div></div>
+  <div class="field full"><label>Vastaanottokunto / huomiot <small style="font-weight:400;color:var(--text-muted);">(tulostuu kuitille ja kuntoraporttiin)</small></label><textarea id="conditionNote" rows="2" placeholder="Esim. naarmuja kulmissa, vuori repeytynyt vasemmalta, ei alkuperäistä pölypussia"></textarea></div>
   <div class="field"><label>Hinta (€)</label><input id="price" type="number" value="45" oninput="this.dataset.manual='1';document.getElementById('priceHint').style.display='none'"><small id="priceHint" style="display:none;color:var(--teal);font-weight:600;"></small></div>
   <div class="field"><label>Toimitus</label><input id="date" type="date" value="${dateValue}" min="${localISO(new Date())}" oninput="document.getElementById('dateHint').style.display='none';renderIntakeDayPicker();"><small id="dateHint" style="color:var(--text-muted);${dateHint?"":"display:none;"}">${dateHint}</small></div>
   <div class="field full"><label>Valitse toimituspäivä</label><div id="intakeDayPicker" class="dp-wrap"></div></div>
@@ -1130,7 +1135,8 @@ async function saveJob(addAnother = false){
       loc:document.getElementById("loc").value||"A1-01",
       img:imgUrl,
       note:document.getElementById("note").value,
-      customer_note:document.getElementById("customerNote")?.value||""
+      customer_note:document.getElementById("customerNote")?.value||"",
+      condition_note:(document.getElementById("conditionNote")?.value||"").trim()
     };
     // Tracking is opt-in. The fields are only added for tracked jobs, so normal jobs are saved
     // exactly as before (also before the database migration has been run).
@@ -1154,6 +1160,8 @@ async function saveJob(addAnother = false){
       document.getElementById("price").value = "45";
       delete document.getElementById("price").dataset.manual;
       document.getElementById("note").value = "";
+      const conditionReset = document.getElementById("conditionNote");
+      if (conditionReset) conditionReset.value = "";
       const trackedReset = document.getElementById("trackedChk");
       if (trackedReset) { trackedReset.checked = false; delete trackedReset.dataset.manual; }
       updateTrackingSuggestion();
@@ -1934,6 +1942,7 @@ function openJob(id){
       <button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer" onclick="openStatus('${j.id}')">PÄIVITÄ TILA</button>
       <button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:var(--primary-light);color:var(--primary);" onclick="openEditJob('${j.id}')">✏️ MUOKKAA TIETOJA</button>
       <button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:var(--teal-light);color:var(--teal);" onclick="printReceipt('${j.id}')">🖨️ TULOSTA KUITTI</button>
+      <button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:var(--teal-light);color:var(--teal);" onclick="printReport('${j.id}')">📄 KUNTORAPORTTI (A4 / PDF)</button>
       <button class="save" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:var(--teal-light);color:var(--teal);" onclick="addAnotherProductForCustomer('${j.id}')">➕ LISÄÄ UUSI TUOTE TÄLLE ASIAKKAALLE</button>
       <button class="delete-btn" style="width:100%;border:0;border-radius:9px;padding:12px;margin-top:8px;cursor:pointer;background:#ef4444;color:white;font-weight:600;" onclick="deleteJob('${j.id}')">🗑️ POISTA TYÖ</button>
     </div>
@@ -1966,7 +1975,8 @@ function buildReceiptHtml(j){
     <div class="r-block-title">TUOTE</div>
     <div class="r-line-item"><span class="desc">${j.product || ""}<br>${j.work || ""}</span><span class="price">${j.price || 0} €</span></div>
     <div class="r-kv" style="margin-top:8px"><span>Arvioitu valmis</span><b>${j.date || ""}</b></div>
-    ${j.customer_note ? `<div class="r-note">${j.customer_note}</div>` : ""}
+    ${j.condition_note ? `<div class="r-block-title">KUNTO / HUOMIOT</div><div class="r-note">${escapeHtml(j.condition_note)}</div>` : ""}
+    ${j.customer_note ? `<div class="r-note">${escapeHtml(j.customer_note)}</div>` : ""}
     <div class="r-rule"></div>
     ${tracked ? `
     <div class="r-qr-row">
@@ -1979,9 +1989,63 @@ function buildReceiptHtml(j){
   `;
 }
 
+// Condition report: a one-page A4 sheet with the drop-off photo, condition notes,
+// agreed work, price and signature lines. Meant for valuable items such as
+// designer bags; print it or save it as a PDF from the print dialog.
+function buildReportHtml(j){
+  const now = new Date();
+  const stamp = `${String(now.getDate()).padStart(2,"0")}.${String(now.getMonth()+1).padStart(2,"0")}.${now.getFullYear()}`;
+  const photo = j.img && j.img !== bag ? j.img : "";
+  const tracked = isTracked(j);
+  return `
+    <div class="rp-head">
+      <div>
+        <div class="rp-brand">TEHTAANKATU SUUTARI</div>
+        <div class="rp-sub">Tehtaankatu 21 lh5, 00150 Helsinki · 041 3177327 · tehtaankatusuutari.fi</div>
+      </div>
+      <div class="rp-no"><small>Työnumero</small><b>${escapeHtml(j.id)}</b></div>
+    </div>
+    <h1 class="rp-title">Kuntoraportti ja vastaanottokuitti</h1>
+    <div class="rp-grid">
+      <div>
+        <div class="rp-row"><span>Päivämäärä</span><b>${stamp}</b></div>
+        <div class="rp-row"><span>Asiakas / kortti</span><b>${escapeHtml(j.name || "-")}</b></div>
+        ${j.phone ? `<div class="rp-row"><span>Puhelin</span><b>${escapeHtml(j.phone)}</b></div>` : ""}
+        <div class="rp-row"><span>Tuote</span><b>${escapeHtml(j.product || "-")}</b></div>
+        <div class="rp-row"><span>Työ</span><b>${escapeHtml(j.work || "-")}</b></div>
+        <div class="rp-row"><span>Hinta</span><b>${escapeHtml(String(j.price ?? 0))} €</b></div>
+        <div class="rp-row"><span>Arvioitu valmis</span><b>${escapeHtml(j.date || "-")}</b></div>
+      </div>
+      ${photo ? `<img class="rp-photo" src="${escapeHtml(photo)}" alt="Tuote vastaanotettaessa">` : ""}
+    </div>
+    <div class="rp-section">Tuotteen kunto vastaanotettaessa</div>
+    <div class="rp-box">${j.condition_note ? escapeHtml(j.condition_note) : "Ei merkittyjä huomioita."}</div>
+    ${j.customer_note ? `<div class="rp-section">Huomioita korjauksesta</div><div class="rp-box">${escapeHtml(j.customer_note)}</div>` : ""}
+    ${tracked ? `<div class="rp-track">
+      <img src="${qrDataUrl(trackingUrl(j))}" width="92" height="92" style="image-rendering:pixelated">
+      <div>Seuraa tilausta: <b>tehtaankatusuutari.fi/seuranta</b><br>Seurantakoodi: <b>${escapeHtml(prettyToken(j.track_token))}</b><br>Noutokoodi: <b>${escapeHtml(pickupCode(j))}</b></div>
+    </div>` : ""}
+    <div class="rp-sign">
+      <div><span></span>Asiakkaan allekirjoitus</div>
+      <div><span></span>Vastaanottaja</div>
+    </div>
+    <div class="rp-foot">Kiitos, kun toit työn meille! · Ota tämä paperi tai kuitti mukaan noutaessasi.</div>`;
+}
+
+function printReport(id){
+  const j = jobs.find(x => x.id === id);
+  if(!j) return;
+  const receiptEl = document.getElementById("printReceipt");
+  if(receiptEl) receiptEl.innerHTML = "";
+  document.getElementById("printReport").innerHTML = buildReportHtml(j);
+  window.print();
+}
+
 function printReceipt(id){
   const j = jobs.find(x=>x.id===id);
   if(!j) return;
+  const reportEl = document.getElementById("printReport");
+  if(reportEl) reportEl.innerHTML = "";
   if(starPrinter){
     printEscPosReceipt(j).catch(err => {
       console.error("Star print failed:", err);
@@ -2226,7 +2290,10 @@ function receiptLines(j, width){
   const stamp = `${String(now.getDate()).padStart(2,"0")}.${String(now.getMonth()+1).padStart(2,"0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
   return [
     { text: "TEHTAANKATU SUUTARI", center: true, bold: true },
-    { text: "Atelier Flow", center: true },
+    { text: "Tehtaankatu 21 lh5, Helsinki", center: true },
+    { text: "041 3177327", center: true },
+    { text: "-".repeat(Math.min(width, 32)), center: true },
+    { text: "VASTAANOTTOKUITTI", center: true, bold: true },
     { text: stamp, center: true },
     { text: "" },
     ...wrap("Työ: ", j.id).map(t => ({ text: t })),
@@ -2235,6 +2302,7 @@ function receiptLines(j, width){
     ...wrap("Korjaus: ", j.work || "").map(t => ({ text: t })),
     ...wrap("Hinta: ", `${j.price} EUR`).map(t => ({ text: t })),
     ...wrap("Toimitus: ", j.date || "").map(t => ({ text: t })),
+    ...(j.condition_note ? [{ text: "" }, { text: "Kunto / huomiot:", bold: true }, ...wrap("", j.condition_note).map(t => ({ text: t }))] : []),
     { text: "" },
     ...(isTracked(j) ? [
       { text: "Seurantakoodi:", center: true },
@@ -2335,6 +2403,7 @@ function openEditJob(id){
   <div class="field"><label>Korjaus</label><input id="editWork" list="korjausOptions" value="${j.work||""}"></div>
   <div class="field"><label>Hinta (€)</label><input id="editPrice" type="number" value="${j.price||0}"></div>
   <div class="field"><label>Toimitus</label><input id="editDate" type="date" value="${isoDate}"></div>
+  <div class="field full"><label>Vastaanottokunto / huomiot</label><textarea id="editCondition" rows="2">${escapeHtml(j.condition_note||"")}</textarea></div>
   <div class="field full"><label>Hylly / sijainti</label><input id="editLoc" value="${j.loc||""}"></div>
   <div class="field full"><label>Sisäinen huomautus</label><textarea id="editNote">${j.note||""}</textarea></div>
   <div class="field full"><label>Muistiinpano asiakkaalle <small style="font-weight:400;color:var(--text-muted);">(näkyy asiakkaan seurantasivulla)</small></label><textarea id="editCustomerNote">${j.customer_note||""}</textarea></div>
@@ -2367,6 +2436,11 @@ function saveEditJob(id){
   }
   j.loc = document.getElementById("editLoc").value.trim() || j.loc;
   j.note = document.getElementById("editNote").value;
+  const editedCondition = (document.getElementById("editCondition")?.value || "").trim();
+  if(editedCondition !== (j.condition_note || "")){
+    j.condition_note = editedCondition;
+    dbUpdateOptional(id, { condition_note: editedCondition });
+  }
   j.customer_note = document.getElementById("editCustomerNote").value;
 
   saveState();

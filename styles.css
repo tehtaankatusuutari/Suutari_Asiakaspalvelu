@@ -3284,8 +3284,16 @@ img[src*="netlify"],
   display: none;
 }
 
+#printReport {
+  display: none;
+}
+
 @media print {
-  body > *:not(#printReceipt) {
+  body > *:not(#printReceipt):not(#printReport) {
+    display: none !important;
+  }
+  #printReceipt:empty,
+  #printReport:empty {
     display: none !important;
   }
   #printReceipt {
@@ -3604,4 +3612,39 @@ img[src*="netlify"],
 .stats-more .stats { margin-bottom: 0; }
 .stats-more .stats {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+/* Kuntoraportti (A4): printed from the job view */
+@page report {
+  size: A4;
+  margin: 14mm;
+}
+@media print {
+  #printReport {
+    display: block !important;
+    page: report;
+    width: auto;
+    color: #111;
+    font-family: "Inter", "Helvetica Neue", Arial, sans-serif;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  #printReport .rp-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f2d4a; padding-bottom: 10px; }
+  #printReport .rp-brand { font-size: 20px; font-weight: 800; letter-spacing: 0.06em; color: #0f2d4a; }
+  #printReport .rp-sub { font-size: 10.5px; color: #555; margin-top: 2px; }
+  #printReport .rp-no { text-align: right; }
+  #printReport .rp-no small { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: #555; }
+  #printReport .rp-no b { font-size: 22px; color: #0f2d4a; }
+  #printReport .rp-title { font-size: 17px; margin: 16px 0 10px; color: #0f2d4a; }
+  #printReport .rp-grid { display: flex; gap: 18px; align-items: flex-start; }
+  #printReport .rp-grid > div { flex: 1; }
+  #printReport .rp-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid #e3e3e3; }
+  #printReport .rp-row span { color: #555; }
+  #printReport .rp-photo { width: 62mm; height: 62mm; object-fit: cover; border: 1px solid #ccc; border-radius: 4px; }
+  #printReport .rp-section { margin: 16px 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #0f2d4a; }
+  #printReport .rp-box { min-height: 22mm; border: 1px solid #bbb; border-radius: 4px; padding: 8px 10px; white-space: pre-wrap; }
+  #printReport .rp-track { display: flex; gap: 12px; align-items: center; margin-top: 14px; font-size: 11px; }
+  #printReport .rp-sign { display: flex; gap: 24px; margin-top: 26mm; }
+  #printReport .rp-sign div { flex: 1; border-top: 1px solid #111; padding-top: 4px; font-size: 10.5px; color: #444; }
+  #printReport .rp-foot { margin-top: 14mm; text-align: center; font-size: 10.5px; color: #555; }
 }
