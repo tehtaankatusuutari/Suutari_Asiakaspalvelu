@@ -755,7 +755,8 @@ function openIntake(prefill=null){
   <div class="field"><label>Asiakas</label><input id="n" value="${prefill?.name||""}" placeholder="Nimi tai kuitin numero" oninput="delete this.dataset.auto;updateTicketHint()"><small id="ticketHint" style="display:none;color:#d92d20;font-weight:700;margin-top:4px;"></small></div>
   <div class="field"><label>Puhelin</label><input id="p" value="${prefill?.phone||""}" placeholder="040..."></div>
   <div class="field full"><label>Tuoteryhmä</label><div id="groupTabs" class="group-tabs"></div></div>
-  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="syncIntakeGroup('prod');renderQuickChips('prod');applyCatalogPrice()"></div>
+  <div class="field full" id="brandRow" style="display:none;"><label>Merkki <small style="font-weight:400;color:var(--text-muted);">(kirjoita malli perään, esim. Neverfull)</small></label><div id="brandChips" class="qchips"></div></div>
+  <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="syncIntakeGroup('prod');renderQuickChips('prod');applyCatalogPrice();updateTrackingSuggestion()"></div>
   <div class="field full"><div id="prodChips" class="qchips"></div></div>
   <div class="field"><label id="workLabel">Korjaus</label><input id="work" list="korjausOptions" value="${prefill?.work||""}" placeholder="Vetoketjun vaihto" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="syncIntakeGroup('work');renderQuickChips('work');applyCatalogPrice()"></div>
   <div class="field full"><div id="workChips" class="qchips"></div></div>
@@ -831,16 +832,29 @@ function quickChoices(kind){
   });
   const managed = catalogItems.filter(c => c.kind === dbKind).map(c => c.name);
   const learned = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
-  const base = [...document.querySelectorAll(`#${listId} option`)].map(o => o.value);
-  return [...new Set([...managed, ...learned, ...base])].slice(0, 80);
+  let base = [...document.querySelectorAll(`#${listId} option`)].map(o => o.value);
+  // A built-in suggestion such as "Ompelut" is dropped once the catalog has "Ompelut 1", "Ompelut 2"...
+  base = base.filter(b => !managed.some(m => m.toLowerCase().startsWith(b.toLowerCase() + " ")));
+  const brandRepairs = kind === "work" ? BRAND_BAG_REPAIRS : [];
+  return [...new Set([...managed, ...learned, ...base, ...brandRepairs])].slice(0, 90);
 }
 
 // Product / repair groups for the intake buttons. A catalog item's own group
 // (catalog_items.grp, if that column exists) wins; otherwise the group comes
 // from keywords in the name, and for a product without any keyword (a brand
 // name) from the repairs it was brought in for before.
+// Brand-bag repair types named on the website's designer-bag page.
+const BRAND_BAG_REPAIRS = [
+  "Kahvojen uusinta", "Hihnan kiinnikkeen uusinta", "Nahkaosan uusinta",
+  "Vetoketjun nahkaosien uusinta", "Reunojen kunnostus", "Nahan puhdistus ja värin elvytys"
+];
+const BRANDS = ["Louis Vuitton", "Chanel", "Hermès", "Gucci", "Prada", "Dior", "Balenciaga", "Celine",
+  "Saint Laurent", "Fendi", "Bottega Veneta", "Goyard", "Marimekko"];
+const BRAND_RE = /louis vuitton|vuitton|\blv\b|chanel|herm[eè]s|gucci|prada|dior|balenciaga|c[eé]line|saint laurent|\bysl\b|fendi|bottega|goyard|loewe|burberry|miu miu|marimekko/i;
+
 const ITEM_GROUPS = [
   { key: "kengat",   label: "Kengät",   icon: "👟", re: /kengä|kenkä|saapp|saapa|korko|pohja|venyt|tossu|sandaal|tanssi|kiillat/i },
+  { key: "merkki",   label: "Merkkilaukut", icon: "💎", re: new RegExp(BRAND_RE.source + "|merkki|uusinta|kunnostus|elvytys|nahkaosa|kiinnike", "i") },
   { key: "laukut",   label: "Laukut",   icon: "👜", re: /laukku|laukun|kahva|hihna|reppu|lompak|salkku|vyö/i },
   { key: "vaatteet", label: "Vaatteet", icon: "🧥", re: /takki|vaate|nappi|ompel|housu|mekko|hame|paita/i },
   { key: "muut",     label: "Muut",     icon: "🔧", re: null }
@@ -907,6 +921,35 @@ function renderGroupTabs(){
     b.onclick = () => setIntakeGroup(g.key);
     host.appendChild(b);
   });
+  renderBrandChips();
+}
+
+// Brand buttons for the designer-bag group: tapping one fills Tuote with the brand
+// (the model is typed after it) and suggests tracking + a condition report.
+function renderBrandChips(){
+  const row = document.getElementById("brandRow"), host = document.getElementById("brandChips");
+  if(!row || !host) return;
+  row.style.display = intakeGroup === "merkki" ? "" : "none";
+  host.replaceChildren();
+  if(intakeGroup !== "merkki") return;
+  const input = document.getElementById("prod");
+  const current = (input?.value || "").toLowerCase();
+  BRANDS.forEach(name => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "qchip" + (current.startsWith(name.toLowerCase()) ? " on" : "");
+    b.textContent = name;
+    b.onclick = () => {
+      if(!input) return;
+      const rest = BRANDS.reduce((v, n) => v.toLowerCase().startsWith(n.toLowerCase()) ? v.slice(n.length) : v, input.value).trim();
+      input.value = (name + " " + rest).trim() + (rest ? "" : " ");
+      renderQuickChips("prod");
+      applyCatalogPrice();
+      updateTrackingSuggestion();
+      input.focus();
+    };
+    host.appendChild(b);
+  });
 }
 
 function escapeHtml(text){
@@ -936,6 +979,21 @@ function applyCatalogPrice(){
   return true;
 }
 
+async function setCatalogGroup(id, value){
+  const item = catalogItems.find(c => c.id === id);
+  if(!item) return;
+  const grp = value || null;
+  const { error } = await supabaseClient.from("catalog_items").update({ grp }).eq("id", id);
+  if(error){
+    alert("Ryhmän tallennus epäonnistui: " + error.message + "\n(Onko supabase/catalog_group_migration.sql ajettu?)");
+    renderCatalogSettings();
+    return;
+  }
+  item.grp = grp;
+  renderQuickChips("prod");
+  renderQuickChips("work");
+}
+
 async function setCatalogPrice(id, value){
   const item = catalogItems.find(c => c.id === id);
   if(!item) return;
@@ -955,7 +1013,7 @@ function renderCatalogSettings(){
   if(!host) return;
   const column = (dbKind, title) => {
     const items = catalogItems.filter(c => c.kind === dbKind);
-    const rows = items.map(c => `<div class="cat-item"><span>${escapeHtml(c.name)}</span><input class="cat-price" type="number" min="0" step="1" placeholder="€" value="${c.price ?? ""}" title="Hinta (€)" onchange="setCatalogPrice('${c.id}', this.value)"><button type="button" onclick="removeCatalogItem('${c.id}')">×</button></div>`).join("");
+    const rows = items.map(c => `<div class="cat-item"><span>${escapeHtml(c.name)}</span><select class="cat-grp" title="Ryhmä" onchange="setCatalogGroup('${c.id}', this.value)"><option value="">auto</option>${ITEM_GROUPS.map(g => `<option value="${g.key}"${c.grp === g.key ? " selected" : ""}>${g.label}</option>`).join("")}</select><input class="cat-price" type="number" min="0" step="1" placeholder="€" value="${c.price ?? ""}" title="Hinta (€)" onchange="setCatalogPrice('${c.id}', this.value)"><button type="button" onclick="removeCatalogItem('${c.id}')">×</button></div>`).join("");
     return `<div class="cat-col">
       <b>${title}</b>
       ${rows || '<small style="color:var(--text-muted);">Ei lisättyjä vielä</small>'}
@@ -1863,6 +1921,7 @@ function trackingReasons(){
     const days = Math.round((new Date(iso + "T00:00:00") - new Date(localISO(new Date()) + "T00:00:00")) / 86400000);
     if(days > TRACKING_DAYS_LIMIT) reasons.push(`toimitus yli ${TRACKING_DAYS_LIMIT} päivän päässä`);
   }
+  if(BRAND_RE.test(document.getElementById("prod")?.value || "")) reasons.push("merkkilaukku (täytä kunto, tulosta kuntoraportti)");
   if(source === "order") reasons.push("tilaustyö");
   if(source === "whatsapp") reasons.push("WhatsApp-tilaus");
   return reasons;

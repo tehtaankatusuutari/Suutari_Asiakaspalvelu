@@ -3830,3 +3830,15 @@ body {
   font-weight: 800;
 }
 .qchip.on .qprice { background: rgba(255, 255, 255, 0.25); color: #fff; }
+
+.cat-item .cat-grp {
+  flex: none;
+  max-width: 108px;
+  padding: 5px 4px;
+  margin-left: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  color: var(--primary);
+}
