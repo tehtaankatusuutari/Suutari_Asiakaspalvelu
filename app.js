@@ -710,6 +710,7 @@ function toggleSourceFields(){
 }
 
 function openIntake(prefill=null){
+  intakeLastSavedName = "";
   intakeImageReading = null;
   let initialImgStyle = "display:none;";
   let initialContentStyle = "display:block;";
@@ -1009,6 +1010,29 @@ function shiftIntakePicker(delta){
   renderIntakeDayPicker();
 }
 
+// A card / receipt number (e.g. 9591 or W1012) is typed into the Asiakas field.
+// Typing the same number again while a job with it is still open is usually a
+// mistake, so the user is warned and must confirm. Names are not checked, only
+// number-like values, and handed-over (done) jobs don't count: cards get reused.
+let intakeLastSavedName = "";
+
+function looksLikeTicketNumber(value){
+  return /^[A-Za-z]{0,2}\d{2,}$/.test(String(value || "").trim());
+}
+
+function findOpenJobWithTicket(name, exceptId){
+  const key = String(name || "").trim().toLowerCase();
+  if(!looksLikeTicketNumber(key)) return null;
+  return jobs.find(j => j.id !== exceptId && j.status !== "done" && String(j.name || "").trim().toLowerCase() === key) || null;
+}
+
+// Returns true when it is fine to go on (no duplicate, or the user confirmed).
+function confirmDuplicateTicket(name, exceptId){
+  const dup = findOpenJobWithTicket(name, exceptId);
+  if(!dup) return true;
+  return confirm(`⚠️ Numero "${String(name).trim()}" on jo käytössä avoimessa työssä ${dup.id}\n(${dup.product || "-"} · ${statusLabel[dup.status] || dup.status}).\n\nTarkista numero. Tallennetaanko silti samalla numerolla?`);
+}
+
 async function saveJob(addAnother = false){
   if (intakeImageReading) {
     // A photo was just selected and is still being converted — wait for it
@@ -1046,6 +1070,12 @@ async function saveJob(addAnother = false){
         alert("Toimituspäivä ei voi olla sunnuntai — liike on kiinni. Valitse toinen päivä.");
         return;
       }
+    }
+    const typedName = document.getElementById("n").value.trim();
+    // "Lisää toinen" keeps the same customer on purpose, so skip the check for that name.
+    if(typedName && typedName.toLowerCase() !== intakeLastSavedName.toLowerCase() && !confirmDuplicateTicket(typedName, null)){
+      document.getElementById("n").focus();
+      return;
     }
     const nextId = "#" + jobIdSeq;
     jobIdSeq++;
@@ -1100,6 +1130,7 @@ async function saveJob(addAnother = false){
     dbInsertJob(j);
     renderHome();
 
+    intakeLastSavedName = addAnother ? String(j.name || "") : "";
     if (addAnother) {
       // Reset product fields, but keep name and phone
       document.getElementById("prod").value = "";
@@ -2302,7 +2333,9 @@ function openEditJob(id){
 function saveEditJob(id){
   const j=jobs.find(x=>x.id===id);
   if(!j) return;
-  j.name = document.getElementById("editName").value.trim() || j.name;
+  const newName = document.getElementById("editName").value.trim();
+  if(newName && newName.toLowerCase() !== String(j.name || "").toLowerCase() && !confirmDuplicateTicket(newName, id)) return;
+  j.name = newName || j.name;
   j.phone = document.getElementById("editPhone").value.trim();
   j.product = document.getElementById("editProd").value.trim() || j.product;
   j.work = document.getElementById("editWork").value.trim() || j.work;
