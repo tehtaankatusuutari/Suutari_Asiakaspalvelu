@@ -748,7 +748,7 @@ function openIntake(prefill=null){
       <option value="done">✔ Toimitettu</option>
     </select>
   </div>
-  <div class="field"><label>Asiakas</label><input id="n" value="${prefill?.name||""}" placeholder="Nimi tai kuitin numero" oninput="delete this.dataset.auto"></div>
+  <div class="field"><label>Asiakas</label><input id="n" value="${prefill?.name||""}" placeholder="Nimi tai kuitin numero" oninput="delete this.dataset.auto;updateTicketHint()"><small id="ticketHint" style="display:none;color:#d92d20;font-weight:700;margin-top:4px;"></small></div>
   <div class="field"><label>Puhelin</label><input id="p" value="${prefill?.phone||""}" placeholder="040..."></div>
   <div class="field"><label>Tuote</label><input id="prod" list="tuoteOptions" value="${prefill?.product||""}" placeholder="Marimekko käsilaukku" onblur="applyCatalogPrice() || suggestPriceFromAI()" oninput="renderQuickChips('prod');applyCatalogPrice()"></div>
   <div class="field full"><div id="prodChips" class="qchips"></div></div>
@@ -1015,6 +1015,22 @@ function shiftIntakePicker(delta){
 // mistake, so the user is warned and must confirm. Names are not checked, only
 // number-like values, and handed-over (done) jobs don't count: cards get reused.
 let intakeLastSavedName = "";
+
+// Shows the duplicate warning right under the field while typing, not only on save.
+function updateTicketHint(){
+  const input = document.getElementById("n"), hint = document.getElementById("ticketHint");
+  if(!input || !hint) return;
+  const name = input.value.trim();
+  const dup = name.toLowerCase() === intakeLastSavedName.toLowerCase() ? null : findOpenJobWithTicket(name, null);
+  if(dup){
+    hint.textContent = `⚠️ Numero ${name} on jo käytössä: ${dup.id} (${dup.product || "-"} · ${statusLabel[dup.status] || dup.status})`;
+    hint.style.display = "block";
+    input.style.borderColor = "#d92d20";
+  } else {
+    hint.style.display = "none";
+    input.style.borderColor = "";
+  }
+}
 
 function looksLikeTicketNumber(value){
   return /^[A-Za-z]{0,2}\d{2,}$/.test(String(value || "").trim());
